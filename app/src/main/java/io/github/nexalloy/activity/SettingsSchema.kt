@@ -1,9 +1,11 @@
 package io.github.nexalloy.activity
 
+import android.content.Context
 import android.content.SharedPreferences
 import androidx.annotation.StringRes
 import io.github.nexalloy.AppPatchInfo
 import io.github.nexalloy.Patch
+import io.github.nexalloy.PatchLocalization
 import io.github.nexalloy.R
 
 internal data class PatchToggle(
@@ -11,6 +13,7 @@ internal data class PatchToggle(
     val title: String,
     val description: String,
     val defaultValue: Boolean,
+    val searchText: String = "",
 )
 
 internal data class SettingSection(
@@ -58,16 +61,17 @@ internal fun countActivePatches(
     state: SettingsState,
 ): Int = appPatchInfo.userPatches().count { patch -> state.bool(patch.name, patch.use) }
 
-internal fun buildSettingsSections(appPatchInfo: AppPatchInfo): List<SettingSection> {
+internal fun buildSettingsSections(appPatchInfo: AppPatchInfo, context: Context? = null): List<SettingSection> {
     val items = appPatchInfo.userPatches()
-        .sortedBy { it.name }
-        .map { it.toToggle() }
+        .map { it.toToggle(context) }
+        .sortedBy { it.title }
     return if (items.isEmpty()) emptyList() else listOf(SettingSection(R.string.settings_section_patches, items))
 }
 
-private fun Patch.toToggle(): PatchToggle = PatchToggle(
+private fun Patch.toToggle(context: Context?): PatchToggle = PatchToggle(
     key = name,
-    title = name,
-    description = description,
+    title = context?.let { PatchLocalization.patchName(it, name) } ?: name,
+    description = context?.let { PatchLocalization.patchDescription(it, description) } ?: description,
     defaultValue = use,
+    searchText = "$name $description".lowercase(),
 )

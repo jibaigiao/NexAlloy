@@ -1,0 +1,287 @@
+name: Sync Upstream & Build (ZH)
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: '即使上游无更新也强制构建 APK'
+        type: boolean
+        default: false
+      auto_translate:
+        description: '若配置了 TRANSLATE_API_KEY，自动翻译新增英文词条'
+        type: boolean
+        default: true
+      prune_stale:
+        description: '清理上游已移除的过期翻译条目'
+        type: boolean
+        default: false
+
+concurrency:
+  group: sync-upstream-zh
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      should_build: ${{ steps.result.outputs.should_build }}
+      commit_sha: ${{ steps.result.outputs.commit_sha }}
+      upstream_updated: ${{ steps.upstream.outputs.updated }}
+      upstream_sha: ${{ steps.upstream.outputs.upstream_sha }}
+      upstream_prev_sha: ${{ steps.upstream.outputs.prev_sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure Git identity
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Check and merge upstream updates
+        id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REPO: https://github.com/NexAlloy/NexAlloy.git
+        run: |
+          git remote add upstream "$UPSTREAM_REPO" || git remote set-url upstream "$UPSTREAM_REPO"
+          git fetch upstream main --tags
+          PREV_SHA=$(git rev-parse --short HEAD)
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          echo "prev_sha=$PREV_SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream/main ($UPSTREAM_SHA)."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "New upstream commits detected: $PREV_SHA -> $UPSTREAM_SHA"
+          if git merge --no-edit upstream/main; then
+            echo "Merge succeeded."
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            # Close any previous conflict tracking issue
+            CONFLICT_ISSUE=$(gh issue list --state open --search "[Auto-Sync] 上游合并冲突 in:title" --json number -q '.[0].number // empty')
+            if [[ -n "$CONFLICT_ISSUE" ]]; then
+              gh issue close "$CONFLICT_ISSUE" --comment "上游合并冲突已解决，当前已同步到 \`$UPSTREAM_SHA\`。"
+            fi
+          else
+            CONFLICT_FILES=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            BODY_FILE=$(mktemp)
+            {
+              echo "自动同步上游 \`NexAlloy/NexAlloy@main\`（\`$UPSTREAM_SHA\`）时发生合并冲突，已自动中止合并。"
+              echo ""
+              echo "### 冲突文件"
+              while IFS= read -r file; do
+                [[ -n "$file" ]] && echo "- \`$file\`"
+              done <<< "$CONFLICT_FILES"
+              echo ""
+              echo "请在本地执行 \`git fetch upstream && git merge upstream/main\` 解决冲突并推送到 \`main\`。"
+            } > "$BODY_FILE"
+            EXISTING=$(gh issue list --state open --search "[Auto-Sync] 上游合并冲突 in:title" --json number -q '.[0].number // empty')
+            if [[ -n "$EXISTING" ]]; then
+              gh issue edit "$EXISTING" --body-file "$BODY_FILE"
+            else
+              gh issue create --title "[Auto-Sync] 上游合并冲突" --body-file "$BODY_FILE"
+            fi
+            exit 0
+          fi
+
+      - name: Check and sync Chinese translations
+        id: i18n
+        if: steps.upstream.outputs.conflict != 'true'
+        env:
+          TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
+          TRANSLATE_API_URL: ${{ secrets.TRANSLATE_API_URL }}
+          TRANSLATE_MODEL: ${{ secrets.TRANSLATE_MODEL }}
+          AUTO_TRANSLATE: ${{ inputs.auto_translate }}
+          PRUNE_STALE: ${{ inputs.prune_stale }}
+        run: |
+          ARGS=("--report" "i18n-report.md")
+          if [[ "$AUTO_TRANSLATE" != "false" && -n "$TRANSLATE_API_KEY" ]]; then
+            ARGS+=("--translate")
+          fi
+          if [[ "$PRUNE_STALE" == "true" ]]; then
+            ARGS+=("--prune")
+          fi
+          python3 scripts/sync_i18n.py "${ARGS[@]}"
+          cat i18n-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit translation updates and push
+        id: push
+        if: steps.upstream.outputs.conflict != 'true'
+        run: |
+          CHANGED=false
+          if [[ -n "$(git status --porcelain app/src/main/assets/nexalloy/i18n app/src/main/res/values-zh-rCN)" ]]; then
+            git add app/src/main/assets/nexalloy/i18n app/src/main/res/values-zh-rCN
+            git commit -m "chore(i18n): sync zh-rCN translations"
+            CHANGED=true
+          fi
+          if [[ "${{ steps.upstream.outputs.updated }}" == "true" || "$CHANGED" == "true" ]]; then
+            git push origin main
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update untranslated strings tracking issue
+        if: steps.upstream.outputs.conflict != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_MISSING: ${{ steps.i18n.outputs.has_missing }}
+        run: |
+          EXISTING=$(gh issue list --state open --search "[i18n] 发现新增未汉化词条 in:title" --json number -q '.[0].number // empty')
+          if [[ "$HAS_MISSING" == "true" ]]; then
+            if [[ -n "$EXISTING" ]]; then
+              gh issue edit "$EXISTING" --body-file i18n-report.md
+            else
+              gh issue create --title "[i18n] 发现新增未汉化词条" --body-file i18n-report.md
+            fi
+          elif [[ -n "$EXISTING" ]]; then
+            gh issue close "$EXISTING" --comment "所有新增词条已完成简体中文汉化。"
+          fi
+
+      - name: Decide build step
+        id: result
+        run: |
+          COMMIT_SHA=$(git rev-parse HEAD)
+          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+          if [[ "${{ steps.upstream.outputs.conflict }}" == "true" ]]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ steps.push.outputs.pushed }}" == "true" || "${{ inputs.force_build }}" == "true" ]]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout synced main with submodules
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.sync.outputs.commit_sha }}
+          submodules: true
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Configure release signing if secrets are present
+        id: signing
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          KEYSTORE_ALIAS_PASSWORD: ${{ secrets.KEYSTORE_ALIAS_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE" && -n "$KEYSTORE_PASSWORD" && -n "$KEYSTORE_ALIAS" && -n "$KEYSTORE_ALIAS_PASSWORD" ]]; then
+            printf 'KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD" > signing.properties
+            printf 'KEYSTORE_ALIAS=%s\n' "$KEYSTORE_ALIAS" >> signing.properties
+            printf 'KEYSTORE_ALIAS_PASSWORD=%s\n' "$KEYSTORE_ALIAS_PASSWORD" >> signing.properties
+            printf 'KEYSTORE_FILE=../key.jks\n' >> signing.properties
+            printf '%s' "$KEYSTORE" | base64 --decode > key.jks
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No keystore secrets configured; building debug APK."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Build Signed Release APK
+        if: steps.signing.outputs.signed == 'true'
+        run: ./gradlew assembleRelease
+
+      - name: Upload Debug Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexalloy-zh-debug-apk
+          path: app/build/outputs/apk/debug
+
+      - name: Upload Release Artifact
+        if: steps.signing.outputs.signed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexalloy-zh-release-apk
+          path: |
+            app/build/outputs/apk/release
+            app/build/outputs/mapping/release/mapping.txt
+
+      - name: Publish AutoBuild Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
+          UPSTREAM_SHA: ${{ needs.sync.outputs.upstream_sha }}
+          UPSTREAM_UPDATED: ${{ needs.sync.outputs.upstream_updated }}
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          BUILD_TIME=$(TZ=UTC date --iso-8601=seconds)
+          BUILD_TIME_TEXT=$(LC_ALL=C TZ=UTC date --date="$BUILD_TIME" '+%Y-%m-%d %H:%M UTC')
+          if [[ "$SIGNED" == "true" ]]; then
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+            APK_NAME="NexAlloy-zh-${SHORT_SHA}.apk"
+            BUILD_TYPE="Release（已签名）"
+          else
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+            APK_NAME="NexAlloy-zh-debug-${SHORT_SHA}.apk"
+            BUILD_TYPE="Debug（未配置 Release 签名密钥）"
+          fi
+          cp "$SRC_APK" "$APK_NAME"
+
+          RELEASE_NOTES=$(mktemp)
+          cat > "$RELEASE_NOTES" <<EOF
+          NexAlloy 简体中文汉化自动构建。
+
+          - 构建提交：\`${SHORT_SHA}\`
+          - 上游提交：\`${UPSTREAM_SHA}\`（本次是否同步上游：\`${UPSTREAM_UPDATED}\`）
+          - 构建类型：${BUILD_TYPE}
+          - 构建时间：${BUILD_TIME_TEXT}
+          EOF
+
+          if gh release view autobuild >/dev/null 2>&1; then
+            PREVIOUS_ASSETS=$(gh release view autobuild --json assets --jq '.assets[].name')
+            gh release upload autobuild "$APK_NAME" --clobber
+            gh release edit autobuild \
+              --title "NexAlloy 汉化自动构建 (Nightly)" \
+              --notes-file "$RELEASE_NOTES"
+            while IFS= read -r asset; do
+              if [[ "$asset" == NexAlloy-zh-*.apk && "$asset" != "$APK_NAME" ]]; then
+                gh release delete-asset autobuild "$asset" --yes
+              fi
+            done <<< "$PREVIOUS_ASSETS"
+          else
+            TARGET_SHA=$(git rev-parse HEAD)
+            gh release create autobuild "$APK_NAME" \
+              --target "$TARGET_SHA" \
+              --title "NexAlloy 汉化自动构建 (Nightly)" \
+              --notes-file "$RELEASE_NOTES" \
+              --prerelease
+          fi

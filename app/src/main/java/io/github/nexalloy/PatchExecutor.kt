@@ -238,7 +238,13 @@ class PatchExecutor(
                 }.onFailure { XposedBridge.log(it) }.getOrNull()
             }
             if (initializationProgress == null) {
-                Utils.showToastLong("NexAlloy is initializing, please wait...")
+                Utils.showToastLong(
+                    PatchLocalization.localized(
+                        appContext,
+                        "NexAlloy 正在初始化，请稍候…",
+                        "NexAlloy is initializing, please wait...",
+                    )
+                )
             }
         }
     }
@@ -280,7 +286,17 @@ class PatchExecutor(
             val patchNames = failedPatches.joinToString { it.name }
             XposedBridge.log("Error while applying patches: $patchNames")
             if (showFailureToast) {
-                Utils.showToastLong("Error while apply following patches:\n$patchNames")
+                val localizedNames = failedPatches.joinToString { patch ->
+                    val localized = PatchLocalization.patchName(appContext, patch.name)
+                    if (localized != patch.name) "$localized (${patch.name})" else patch.name
+                }
+                Utils.showToastLong(
+                    PatchLocalization.localized(
+                        appContext,
+                        "应用以下补丁时出错：\n$localizedNames",
+                        "Error while apply following patches:\n$patchNames",
+                    )
+                )
             }
         }
     }
@@ -289,7 +305,9 @@ class PatchExecutor(
         val success = failedPatches.isEmpty()
         if (DEBUG) {
             if (success) {
-                Utils.showToastLong("apply patches success")
+                Utils.showToastLong(
+                    PatchLocalization.localized(appContext, "补丁应用成功", "apply patches success")
+                )
             }
         }
     }

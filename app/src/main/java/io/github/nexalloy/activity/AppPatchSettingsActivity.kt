@@ -112,7 +112,7 @@ class AppPatchSettingsActivity : ComponentActivity(), SettingApplication.Service
         inScope = intent.getBooleanExtra(ARGUMENT_IN_SCOPE, true)
         hasUnsavedRestart = savedInstanceState?.getBoolean(STATE_UNSAVED_RESTART) ?: false
         refreshPackageInfo()
-        val sections = buildSettingsSections(appPatchInfo)
+        val sections = buildSettingsSections(appPatchInfo, this)
 
         setContent {
             NexAlloyTheme {
@@ -260,7 +260,10 @@ private fun AppPatchSettingsScreen(
         val q = searchQuery.trim().lowercase()
         sections.mapNotNull { section ->
             val visibleItems = section.items.filter { item ->
-                q.isEmpty() || item.title.lowercase().contains(q) || item.description.lowercase().contains(q)
+                q.isEmpty() ||
+                    item.title.lowercase().contains(q) ||
+                    item.description.lowercase().contains(q) ||
+                    item.searchText.contains(q)
             }
             if (visibleItems.isEmpty()) null else section.copy(items = visibleItems)
         }

@@ -76,7 +76,10 @@ private fun showPatchFailureDialog(
         if (failedPatchNames.isNotEmpty()) {
             append("\n\n")
             appendLine(activity.getString(R.string.patch_failure_failed_patches))
-            append(failedPatchNames.joinToString("\n"))
+            append(failedPatchNames.joinToString("\n") { name ->
+                val localized = PatchLocalization.patchName(activity, name)
+                if (localized != name) "$localized ($name)" else name
+            })
         }
     }
     CustomDialog.Builder(activity)

@@ -48,7 +48,13 @@ class MainHook : XposedModule() {
         inContext(param) { app ->
             this.app = app
             if (isReVancedPatched(param)) {
-                Utils.showToastLong("NexAlloy module does not work with patched app")
+                Utils.showToastLong(
+                    PatchLocalization.localized(
+                        app,
+                        "NexAlloy 模块无法用于已修补的应用",
+                        "NexAlloy module does not work with patched app",
+                    )
+                )
                 hookAutomaticUpdateCheck()
                 return@inContext
             }

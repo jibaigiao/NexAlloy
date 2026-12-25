@@ -99,8 +99,9 @@ internal class InitializationProgress private constructor(
         }
         // Keep the last label between named patches and while saving the cache.
         current.patchName?.takeIf { it != renderedState?.patchName }?.let { name ->
+            val displayName = PatchLocalization.patchName(context, name)
             view.findViewById<TextView>(R.id.initialization_status).apply {
-                text = context.getString(R.string.initialization_applying_patch, name)
+                text = context.getString(R.string.initialization_applying_patch, displayName)
                 visibility = View.VISIBLE
             }
         }

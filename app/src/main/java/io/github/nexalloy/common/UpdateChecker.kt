@@ -16,6 +16,7 @@ import de.robv.android.xposed.XposedHelpers
 import fuel.Fuel
 import fuel.get
 import io.github.nexalloy.BuildConfig
+import io.github.nexalloy.PatchLocalization
 import io.github.nexalloy.R
 import io.github.nexalloy.activity.UpdateHandoffActivity
 import io.github.nexalloy.hookMethod
@@ -51,7 +52,8 @@ data class ReleaseInfo(
                 "Expected exactly one NexAlloy APK asset in autobuild"
             }
             val commit = apk.name.removePrefix("NexAlloy-").removeSuffix(".apk")
-            return "Nightly build ($commit)".takeIf { commit != currentCommit }
+            val label = PatchLocalization.localized(null, "Nightly 构建 ($commit)", "Nightly build ($commit)")
+            return label.takeIf { commit != currentCommit }
         }
 
         val version = VersionInfo.fromTagName(tagName)
@@ -171,13 +173,17 @@ class UpdateChecker(
                     showUpdateDialog(release, updateVersion, betaUpdates, startImmediately)
                 } else {
                     Logger.printInfo { "no update found for NexAlloy" }
-                    if (!silent) Utils.showToastLong("NexAlloy is up to date.")
+                    if (!silent) Utils.showToastLong(
+                        PatchLocalization.localized(currentActivity.get(), "NexAlloy 已是最新版本。", "NexAlloy is up to date.")
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Logger.printException({ "checkUpdate error" }, e)
-                if (!silent) Utils.showToastLong("Could not check for a NexAlloy update.")
+                if (!silent) Utils.showToastLong(
+                    PatchLocalization.localized(currentActivity.get(), "无法检查 NexAlloy 更新。", "Could not check for a NexAlloy update.")
+                )
             }
         }
     }
@@ -219,7 +225,12 @@ class UpdateChecker(
                 if (onUpdateAvailable != null) {
                     onUpdateAvailable.invoke(release, versionName, betaUpdates, startImmediately)
                 } else {
-                    releaseDialog(activity, release, versionName, "Update now") {
+                    releaseDialog(
+                        activity,
+                        release,
+                        versionName,
+                        PatchLocalization.localized(activity, "立即更新", "Update now"),
+                    ) {
                         openModule(activity, betaUpdates)
                     }.show()
                 }
@@ -234,7 +245,9 @@ class UpdateChecker(
             launchModuleUpdate(activity, betaUpdates)
         } catch (e: Exception) {
             Logger.printException({ "Could not open NexAlloy" }, e)
-            Utils.showToastLong("Could not open NexAlloy.")
+            Utils.showToastLong(
+                PatchLocalization.localized(activity, "无法打开 NexAlloy。", "Could not open NexAlloy.")
+            )
         }
     }
 }
@@ -288,7 +301,13 @@ internal fun releaseDialog(
     onPrimaryClick: Runnable? = null
 ): CustomDialog =
     CustomDialog.Builder(activity)
-        .setTitle("Found new version of NexAlloy $versionName")
+        .setTitle(
+            PatchLocalization.localized(
+                activity,
+                "发现 NexAlloy 新版本 $versionName",
+                "Found new version of NexAlloy $versionName",
+            )
+        )
         .setMessage(Html.fromHtml(release.releaseNoteHtml, Html.FROM_HTML_MODE_LEGACY).trimEnd())
         .setOkButton(primaryText, onPrimaryClick)
         .setCancelButton()
@@ -297,7 +316,13 @@ internal fun releaseDialog(
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.releaseUrl)))
             } catch (e: Exception) {
                 Logger.printException({ "Could not open the GitHub release page" }, e)
-                Utils.showToastLong("Could not open the GitHub release page.")
+                Utils.showToastLong(
+                    PatchLocalization.localized(
+                        activity,
+                        "无法打开 GitHub 发布页面。",
+                        "Could not open the GitHub release page.",
+                    )
+                )
             }
         }
         .build()

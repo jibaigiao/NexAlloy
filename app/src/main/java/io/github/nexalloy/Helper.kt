@@ -196,7 +196,9 @@ private val resourceLoader by lazy @RequiresApi(Build.VERSION_CODES.R) {
 fun Context.addModuleAssets() {
     val moduleFile = File(modulePath)
     if (!moduleFile.exists()) {
-        Utils.showToastLong("NexAlloy has been updated")
+        Utils.showToastLong(
+            PatchLocalization.localized(this, "NexAlloy 已更新，正在重启应用", "NexAlloy has been updated")
+        )
         Utils.restartApp(this)
     }
 
