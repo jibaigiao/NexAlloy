@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import app.morphe.extension.youtube.patches.ForceRenderNextPatch
 import io.github.nexalloy.PatchExecutor
 import io.github.nexalloy.atLast
+import io.github.nexalloy.createProxy
 import io.github.nexalloy.morphe.setExtensionIsPatchIncluded
 import io.github.nexalloy.morphe.shared.misc.proto.RenderNextEnablementCheckFingerprint
 import io.github.nexalloy.morphe.shared.misc.settings.preference.SwitchPreference
@@ -20,6 +21,7 @@ import io.github.nexalloy.morphe.youtube.insertLiteralOverride
 import io.github.nexalloy.morphe.youtube.misc.litho.filter.renderNextFilterPatch
 import io.github.nexalloy.morphe.youtube.misc.playservice.VersionCheck
 import io.github.nexalloy.morphe.youtube.misc.playservice.is_21_50_or_greater
+import io.github.nexalloy.morphe.youtube.misc.sectionlist.SectionListControllerConstructorFingerprint
 import io.github.nexalloy.morphe.youtube.misc.settings.PreferenceScreen
 import io.github.nexalloy.patch
 import io.github.nexalloy.scopedHook
@@ -55,7 +57,9 @@ internal val forceRenderNextPatch = patch(
         })
     }
 
-    // The elements drawn in a view of their own, such as the header of the You tab.
+    // The elements that the app draws with RenderNext in a view of their own, such as the
+    // headers of the You tab and of the channels. Their presentation can lack the services
+    // of RenderNext, and then the element stays empty.
     hookElementsServices()
 
     // Enable the features used to draw the elements. Disable native paragraphs even when YouTube
@@ -104,7 +108,7 @@ private fun PatchExecutor.hookElementsServices() {
                 it.args[0] != "RenderNextPresenter.ELEMENTS_SERVICES_KEY") return@after
 
             // NexAlloy: the presenter expects a supplier. Resolve it once and let the extension
-            // replace missing services only when they came from the same context.
+            // replace missing services from the same context or the last created list.
             val original = it.result
             val services = try {
                 if (supplier.isInstance(original)) getter.invoke(original) else null
@@ -127,6 +131,27 @@ private fun PatchExecutor.hookElementsServices() {
             }
         }
     })
+
+    // NexAlloy: a channel opened from a cold start can create a section list without the
+    // standalone decorator. Both lists have a supplier before the header is presented.
+    fun rememberSupplier(provider: Any?) {
+        if (provider == null) return
+        val decorator = provider.createProxy { reference ->
+            ForceRenderNextPatch.ElementsServicesDecoratorInterface {
+                reference.get()?.let { getter.invoke(it) }
+            }
+        }
+        ForceRenderNextPatch.setElementsServicesDecorator(decorator)
+    }
+
+    val supplierField = ::elementsServicesSupplier.field
+    ElementsServicesDecoratorConstructorFingerprint.hookMethod {
+        after { if (!it.hasThrowable()) rememberSupplier(supplierField.get(it.thisObject)) }
+    }
+    val sectionSupplier = ::sectionListElementsServicesSupplier.field
+    SectionListControllerConstructorFingerprint.hookMethod {
+        after { if (!it.hasThrowable()) rememberSupplier(sectionSupplier.get(it.thisObject)) }
+    }
 }
 
 private fun PatchExecutor.hookPresenterViewPool() {
