@@ -191,13 +191,13 @@ class PatchExecutor(
         patches = patchInfo.patches.filter(::isPatchEnabled).toTypedArray()
         val t = measureTimeMillis {
             try {
-                loadCacheIfValid()
+                val cacheHit = loadCacheIfValid()
                 XposedBridge.log("NexAlloy version: ${BuildConfig.BUILD_TYPE} ${BuildConfig.VERSION_NAME} ${BuildConfig.COMMIT_HASH}")
                 XposedBridge.log("${lpparam.applicationInfo.packageName} version: ${getAppVersion()}")
 
                 executePatches()
                 finalizePatching(showFailureToast = patchInfo.supportedVersion == null)
-                logDebugInfo()
+                if (!cacheHit) logDebugInfo()
             } finally {
                 try {
                     dexkit.close()
@@ -215,15 +215,14 @@ class PatchExecutor(
     fun isPatchEnabled(patch: Patch): Boolean =
         patchPreferences?.getBoolean(patch.name, patch.use) ?: patch.use
 
-    @Suppress("UNCHECKED_CAST")
-    private fun loadCacheIfValid() {
-        // cache by host update time + module version
-        // also no cache if is DEBUG
+    private fun loadCacheIfValid(): Boolean {
         val packageInfo = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
 
+        // The Chinese autobuild also distributes debug APKs. Both builds can reuse
+        // fingerprints until the host update time or module commit changes.
         val id = packageInfo.patchCacheKey
         val cachedId = cache.getString("id", null)
-        val isCached = cachedId.equals(id) && !DEBUG
+        val isCached = cachedId == id
 
         Logger.printInfo { "cache ID : $id" }
         Logger.printInfo { "cached ID: ${cachedId ?: ""}" }
@@ -247,6 +246,7 @@ class PatchExecutor(
                 )
             }
         }
+        return isCached
     }
 
     private fun executePatches() {
