@@ -73,6 +73,7 @@
     "Adds options for debugging and exporting Morphe logs to the clipboard.": "添加调试选项，支持将 Morphe 日志导出到剪贴板。",
     "Adds options to allow whitelisting specific channels to show ads or override playback speeds.": "添加选项，允许将指定频道加入白名单，以显示广告或覆盖播放速度设置。",
     "Adds options to copy the video title and comments, and to select text of video descriptions and posts, by tapping and holding them.": "添加选项，长按即可复制视频标题和评论，并可选中视频简介和帖子中的文本。",
+    "Adds options to copy the video title, comments and posts, and to select text of video descriptions and posts, by tapping and holding them.": "添加选项，长按即可复制视频标题、评论和帖子，并可选取视频简介和帖子中的文本。",
     "Adds options to customize available playback speeds, set a default playback speed, and show a speed dialog button in the video player.": "添加选项，自定义可选播放速度、设置默认播放速度，并在视频播放器中显示倍速弹窗按钮。",
     "Adds options to disable or force HDR, and to disable VP9 or AV1 codecs.": "添加选项，禁用或强制开启 HDR，以及禁用 VP9 或 AV1 视频编解码器。",
     "Adds options to disable the popups asking to sign into or connect to a TV on the same local network.": "添加选项，禁用提示登录或连接同一局域网内电视设备的弹窗。",
