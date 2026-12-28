@@ -1,6 +1,8 @@
 name: Sync Upstream & Build (ZH)
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: '0 */6 * * *'
   workflow_dispatch:
@@ -158,15 +160,26 @@ jobs:
 
       - name: Decide build step
         id: result
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_CONFLICT: ${{ steps.upstream.outputs.conflict }}
+          SYNC_PUSHED: ${{ steps.push.outputs.pushed }}
+          FORCE_BUILD: ${{ inputs.force_build }}
         run: |
           COMMIT_SHA=$(git rev-parse HEAD)
+          SHORT_SHA=$(git rev-parse --short HEAD)
           echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
-          if [[ "${{ steps.upstream.outputs.conflict }}" == "true" ]]; then
+          if [[ "$SYNC_CONFLICT" == "true" ]]; then
             echo "should_build=false" >> "$GITHUB_OUTPUT"
-          elif [[ "${{ steps.push.outputs.pushed }}" == "true" || "${{ inputs.force_build }}" == "true" ]]; then
+          elif [[ "$SYNC_PUSHED" == "true" || "$FORCE_BUILD" == "true" || "$GITHUB_EVENT_NAME" == "push" ]]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           else
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            ASSETS=$(gh release view autobuild --json assets --jq '.assets[].name' 2>/dev/null || true)
+            if grep -Fxq -e "NexAlloy-zh-${SHORT_SHA}.apk" -e "NexAlloy-zh-debug-${SHORT_SHA}.apk" <<< "$ASSETS"; then
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_build=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
   build:
