@@ -54,6 +54,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_REPO: https://github.com/NexAlloy/NexAlloy.git
+          ISSUES_ENABLED: ${{ github.event.repository.has_issues }}
         run: |
           git remote add upstream "$UPSTREAM_REPO" || git remote set-url upstream "$UPSTREAM_REPO"
           git fetch upstream main --tags
@@ -75,9 +76,14 @@ jobs:
             echo "updated=true" >> "$GITHUB_OUTPUT"
             echo "conflict=false" >> "$GITHUB_OUTPUT"
             # Close any previous conflict tracking issue
-            CONFLICT_ISSUE=$(gh issue list --state open --search "[Auto-Sync] 上游合并冲突 in:title" --json number -q '.[0].number // empty')
-            if [[ -n "$CONFLICT_ISSUE" ]]; then
-              gh issue close "$CONFLICT_ISSUE" --comment "上游合并冲突已解决，当前已同步到 \`$UPSTREAM_SHA\`。"
+            if [[ "$ISSUES_ENABLED" == "true" ]]; then
+              if ! CONFLICT_ISSUE=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "[Auto-Sync] 上游合并冲突 in:title" --json number -q '.[0].number // empty'); then
+                echo "::warning::Could not list conflict issues."
+                CONFLICT_ISSUE=""
+              fi
+              if [[ -n "$CONFLICT_ISSUE" ]]; then
+                gh issue close --repo "$GITHUB_REPOSITORY" "$CONFLICT_ISSUE" --comment "上游合并冲突已解决，当前已同步到 \`$UPSTREAM_SHA\`。" || echo "::warning::Could not close conflict issue."
+              fi
             fi
           else
             CONFLICT_FILES=$(git diff --name-only --diff-filter=U)
@@ -95,11 +101,18 @@ jobs:
               echo ""
               echo "请在本地执行 \`git fetch upstream && git merge upstream/main\` 解决冲突并推送到 \`main\`。"
             } > "$BODY_FILE"
-            EXISTING=$(gh issue list --state open --search "[Auto-Sync] 上游合并冲突 in:title" --json number -q '.[0].number // empty')
-            if [[ -n "$EXISTING" ]]; then
-              gh issue edit "$EXISTING" --body-file "$BODY_FILE"
-            else
-              gh issue create --title "[Auto-Sync] 上游合并冲突" --body-file "$BODY_FILE"
+            cat "$BODY_FILE" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Upstream merge conflict; build blocked."
+            if [[ "$ISSUES_ENABLED" == "true" ]]; then
+              if EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "[Auto-Sync] 上游合并冲突 in:title" --json number -q '.[0].number // empty'); then
+                if [[ -n "$EXISTING" ]]; then
+                  gh issue edit --repo "$GITHUB_REPOSITORY" "$EXISTING" --body-file "$BODY_FILE" || echo "::warning::Could not report conflict issue."
+                else
+                  gh issue create --repo "$GITHUB_REPOSITORY" --title "[Auto-Sync] 上游合并冲突" --body-file "$BODY_FILE" || echo "::warning::Could not report conflict issue."
+                fi
+              else
+                echo "::warning::Could not list conflict issues."
+              fi
             fi
             exit 0
           fi
@@ -142,20 +155,21 @@ jobs:
           fi
 
       - name: Update untranslated strings tracking issue
-        if: steps.upstream.outputs.conflict != 'true'
+        if: steps.upstream.outputs.conflict != 'true' && github.event.repository.has_issues == true
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HAS_MISSING: ${{ steps.i18n.outputs.has_missing }}
         run: |
-          EXISTING=$(gh issue list --state open --search "[i18n] 发现新增未汉化词条 in:title" --json number -q '.[0].number // empty')
+          EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "[i18n] 发现新增未汉化词条 in:title" --json number -q '.[0].number // empty')
           if [[ "$HAS_MISSING" == "true" ]]; then
             if [[ -n "$EXISTING" ]]; then
-              gh issue edit "$EXISTING" --body-file i18n-report.md
+              gh issue edit --repo "$GITHUB_REPOSITORY" "$EXISTING" --body-file i18n-report.md
             else
-              gh issue create --title "[i18n] 发现新增未汉化词条" --body-file i18n-report.md
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "[i18n] 发现新增未汉化词条" --body-file i18n-report.md
             fi
           elif [[ -n "$EXISTING" ]]; then
-            gh issue close "$EXISTING" --comment "所有新增词条已完成简体中文汉化。"
+            gh issue close --repo "$GITHUB_REPOSITORY" "$EXISTING" --comment "所有新增词条已完成简体中文汉化。"
           fi
 
       - name: Decide build step
@@ -174,7 +188,21 @@ jobs:
           elif [[ "$SYNC_PUSHED" == "true" || "$FORCE_BUILD" == "true" || "$GITHUB_EVENT_NAME" == "push" ]]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           else
-            ASSETS=$(gh release view autobuild --json assets --jq '.assets[].name' 2>/dev/null || true)
+            RELEASE_JSON=$(mktemp)
+            RELEASE_ERROR=$(mktemp)
+            trap 'rm -f "$RELEASE_JSON" "$RELEASE_ERROR"' EXIT
+            # Query the fork explicitly; upstream also publishes an autobuild release.
+            if gh api --method GET "repos/$GITHUB_REPOSITORY/releases/tags/autobuild" > "$RELEASE_JSON" 2> "$RELEASE_ERROR"; then
+              ASSETS=$(jq -er '.assets | if type == "array" and all(.[]; (.name | type) == "string") then map(.name) | join("\n") else error("Invalid release assets") end' "$RELEASE_JSON")
+            elif grep -Eq '\(HTTP 404\)$' "$RELEASE_ERROR"; then
+              # Confirm repo access before treating a 404 as a missing release.
+              gh api --method GET "repos/$GITHUB_REPOSITORY" --jq '.full_name' >/dev/null
+              ASSETS=""
+            else
+              cat "$RELEASE_ERROR" >&2
+              echo "::error::Unable to check the fork release; retry on the next run."
+              exit 1
+            fi
             if grep -Fxq -e "NexAlloy-zh-${SHORT_SHA}.apk" -e "NexAlloy-zh-debug-${SHORT_SHA}.apk" <<< "$ASSETS"; then
               echo "should_build=false" >> "$GITHUB_OUTPUT"
             else
@@ -279,20 +307,20 @@ jobs:
           - 构建时间：${BUILD_TIME_TEXT}
           EOF
 
-          if gh release view autobuild >/dev/null 2>&1; then
-            PREVIOUS_ASSETS=$(gh release view autobuild --json assets --jq '.assets[].name')
-            gh release upload autobuild "$APK_NAME" --clobber
-            gh release edit autobuild \
+          if gh release view --repo "$GITHUB_REPOSITORY" autobuild >/dev/null 2>&1; then
+            PREVIOUS_ASSETS=$(gh release view --repo "$GITHUB_REPOSITORY" autobuild --json assets --jq '.assets[].name')
+            gh release upload --repo "$GITHUB_REPOSITORY" autobuild "$APK_NAME" --clobber
+            gh release edit --repo "$GITHUB_REPOSITORY" autobuild \
               --title "NexAlloy 汉化自动构建 (Nightly)" \
               --notes-file "$RELEASE_NOTES"
             while IFS= read -r asset; do
               if [[ "$asset" == NexAlloy-zh-*.apk && "$asset" != "$APK_NAME" ]]; then
-                gh release delete-asset autobuild "$asset" --yes
+                gh release delete-asset --repo "$GITHUB_REPOSITORY" autobuild "$asset" --yes
               fi
             done <<< "$PREVIOUS_ASSETS"
           else
             TARGET_SHA=$(git rev-parse HEAD)
-            gh release create autobuild "$APK_NAME" \
+            gh release create --repo "$GITHUB_REPOSITORY" autobuild "$APK_NAME" \
               --target "$TARGET_SHA" \
               --title "NexAlloy 汉化自动构建 (Nightly)" \
               --notes-file "$RELEASE_NOTES" \
